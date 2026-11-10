@@ -18,6 +18,7 @@ Usage:
     walter relabel       Apply reviewed label changes to a dataset's pairs.
     walter lexicon       Score every LASA name against all names in a held-out
                          pair CSV, for a ranking evaluation.
+    walter prosody       Add Filipino stress features to a finished dataset.
 
 File and folder inputs/outputs:
     Most stages read and write files inside folders (directories). Each stage writes
@@ -314,6 +315,22 @@ def cmd_lexicon(args: argparse.Namespace) -> None:
     print(f"\n{src} -> {args.output}")
 
 
+def cmd_prosody(args: argparse.Namespace) -> None:
+    """Add Filipino stress features to a finished dataset.
+
+    Args:
+        args: Parsed command-line arguments.
+
+    """
+    src = seed_file(args.input, "dataset CSV")
+    if args.output.resolve() == src.resolve():
+        raise SystemExit("error: --output must differ from --input")
+    with Spinner("Adding prosodic features"):
+        feats = stages.prosody(src, args.output)
+    print(f"\nProsodic features ({len(feats)}): {', '.join(feats)}")
+    print(f"\n{src} -> {args.output}")
+
+
 def cmd_all(args: argparse.Namespace) -> None:
     """Run all pipeline stages in sequence from start to finish.
 
@@ -548,6 +565,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output Parquet file",
     )
     p_lexicon.set_defaults(func=cmd_lexicon)
+
+    p_prosody = sub.add_parser(
+        "prosody",
+        help="Add Filipino stress features to a finished dataset",
+    )
+    p_prosody.add_argument(
+        "--input",
+        required=True,
+        type=Path,
+        help="Dataset CSV with x_1 and x_2",
+    )
+    p_prosody.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="Output CSV: the input plus the prosodic columns",
+    )
+    p_prosody.set_defaults(func=cmd_prosody)
 
     return parser
 

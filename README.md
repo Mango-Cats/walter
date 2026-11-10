@@ -198,9 +198,34 @@ alone (`CORE_LEADING_WORDS`) keeps the next usable word too, so `neo penotran`
 and `sodium valproate` stay whole. Core words are scored in addition to the full
 names, which keep all their own columns.
 
-`phoc` and `featurize` add nine `core_*` columns: eight spelling measures
-(`CORE_ORTHOGRAPHIC_CONFIGS`) and `core_aline_var:cangu_g2p:fil`, which scores the
-Filipino transcription of the core word.
+`phoc` and `featurize` add twelve `core_*` columns: eight spelling measures
+(`CORE_ORTHOGRAPHIC_CONFIGS`) and the four ALINE columns below, with a `core_`
+prefix. Each scores the core word, transcribed the same way as its full-name column.
+
+#### Ablation conditions
+
+One dataset holds a column for each condition of the ablation study, so a single
+experiment can compare them:
+
+| config | transcription | ALINE weights | full-name column | transcription columns |
+| --- | --- | --- | --- | --- |
+| C1 to C6 | English | Kondrak | `aline_var:kondrak_g2p:eng` | `t_eng_1`, `t_eng_2` |
+| C7 | Filipino, raw | Kondrak | `aline_var:kondrak_g2p:fil_r` | `t_fil_r_1`, `t_fil_r_2` |
+| C9 | Filipino, nativized | Kondrak | `aline_var:kondrak_g2p:fil_na` | `t_fil_na_1`, `t_fil_na_2` |
+| C10 | Filipino, nativized | Localized (`aline_cangu`) | `aline_var:cangu_g2p:fil_na` | `t_fil_na_1`, `t_fil_na_2` |
+
+Both Filipino conditions use Phonetisaurus (`bin/cwik_model.fst`). Raw passes the name
+as spelled. Nativized first respells each alphabetic word with `tbb-cli`, so
+`cephalexin` is read as `sefaleksin`. Otherwise they are treated the same: tokens with
+digits are not respelled, digits stay literal, and words run together. Stress always
+comes from `tbb-cli` on the original word.
+
+The engineered `fil_*` features use nativization whichever condition is being tested,
+so they are not part of this comparison.
+
+Older datasets used `t_fil_1`, `t_fil_2`, `aline_var:*_g2p:fil`, and
+`core_aline_var:cangu_g2p:fil`. These are no longer written, and are dropped from any
+input that carries them. Transcribe older pairs again with `walter featurize`.
 
 #### Starting from preconstructed positives and negatives
 
@@ -239,30 +264,44 @@ a query, scored against every other name in the input CSV:
 uv run walter lexicon --input test_pairs.csv --output pool.parquet
 ```
 
-The input needs `x_1`, `x_2`, `label`, and the transcription columns. The pool
-holds the similarity and core columns, but not the engineered features.
+The input needs `x_1`, `x_2`, `label`, and the transcription columns (`t_eng_*`,
+`t_fil_r_*`, and `t_fil_na_*`). A Filipino transcription that differs from the current
+G2P output stops the run. The pool holds the similarity, core and prosodic columns,
+including all eight ALINE columns, but not the other engineered features.
+
+#### Adding prosodic features
+
+`walter prosody` adds four Filipino stress features to a finished dataset and leaves its
+other columns unchanged. `walter featurize` adds them too.
+
+```bash
+uv run walter prosody --input D.csv --output D_prosody.csv
+```
 
 ### Outputs
 
 Saved to `results/`:
 
-- `D.csv` - classification: `x_1, t_eng_1, t_fil_1, x_2, t_eng_2, t_fil_2, label`
+- `D.csv` - classification: `x_1, t_eng_1, t_fil_r_1, t_fil_na_1, x_2, t_eng_2, t_fil_r_2, t_fil_na_2, label`
   (`label` is `1`/`0`, or `1`/`-1`/`0` under `--soft-labels`)
 - `D_pho.csv` - `D` with one phonetic-similarity feature column per `bin/pho_conf/*.toml`.
   Transcription-dependent configs (`aline`) yield one column per transcription they
-  are scored over; the rest score `x_1`/`x_2` only and appear once. An aline column
+  are scored over; the rest score `x_1`/`x_2` only and appear once. `trigram_2b` is
+  Lambert et al.'s (1999) Trigram-2B: trigrams of the name with two leading blanks,
+  compared by the Dice coefficient. An aline column
   reads `aline_var:<variant>_g2p:<transcription>`:
 
   | column | ALINE weights | transcription |
   | --- | --- | --- |
   | `aline_var:kondrak_g2p:eng` | Kondrak (`aline_kondrak.toml`) | English |
-  | `aline_var:kondrak_g2p:fil` | Kondrak (`aline_kondrak.toml`) | Filipino |
-  | `aline_var:cangu_g2p:fil` | learned (`aline_cangu.toml`) | Filipino |
+  | `aline_var:kondrak_g2p:fil_r` | Kondrak (`aline_kondrak.toml`) | Filipino, raw |
+  | `aline_var:kondrak_g2p:fil_na` | Kondrak (`aline_kondrak.toml`) | Filipino, nativized |
+  | `aline_var:cangu_g2p:fil_na` | learned (`aline_cangu.toml`) | Filipino, nativized |
 
   `config.PHONETIC_CONFIG_LANGS` limits a config to specific transcriptions.
 
   ALINE scores Filipino with one `ˈ` per word: on the vowel `tbb-cli` capitalizes,
   otherwise the penult. Only `mango_cats` configs use it; `kondrak` ignores stress
-  marks. The marks are added for scoring, so `t_fil_*` stays unmarked.
+  marks. The marks are added for scoring, so `t_fil_r_*` and `t_fil_na_*` stay unmarked.
 
 `D.csv` is always written before `phoc` runs, so a `phoc` failure leaves it intact.

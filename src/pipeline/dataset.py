@@ -19,8 +19,10 @@ from config import (
     COL_LABEL,
     COL_T_ENG_1,
     COL_T_ENG_2,
-    COL_T_FIL_1,
-    COL_T_FIL_2,
+    COL_T_FIL_NA_1,
+    COL_T_FIL_NA_2,
+    COL_T_FIL_R_1,
+    COL_T_FIL_R_2,
     COL_X1,
     COL_X2,
     D_CSV,
@@ -33,8 +35,8 @@ from config import (
 )
 from src.adapters.g2p.transcribe import transcribe_all
 
-_T1_COLS: list[str] = [COL_T_ENG_1, COL_T_FIL_1]
-_T2_COLS: list[str] = [COL_T_ENG_2, COL_T_FIL_2]
+_T1_COLS: list[str] = [COL_T_ENG_1, COL_T_FIL_R_1, COL_T_FIL_NA_1]
+_T2_COLS: list[str] = [COL_T_ENG_2, COL_T_FIL_R_2, COL_T_FIL_NA_2]
 
 
 def _clean_name(name: str) -> str:

@@ -1,18 +1,20 @@
 """Central dispatcher for grapheme-to-phoneme (G2P) pronunciations across languages.
 
 This module routes pronunciation requests to the appropriate language engines
-(English via eSpeak-NG and Filipino via Phonetisaurus) and merges their results.
+(English via eSpeak-NG, and raw and nativized Filipino via Phonetisaurus) and merges their results.
 """
 
 import pandas as pd
 
 from config import TRANSCRIPTION_LANGS
 from src.adapters.g2p.eng import transcribe_dataframe as _transcribe_eng
-from src.adapters.g2p.fil import transcribe_dataframe as _transcribe_fil
+from src.adapters.g2p.fil import transcribe_dataframe as _transcribe_fil_r
+from src.adapters.g2p.fil import transcribe_dataframe_nativized as _transcribe_fil_na
 
 _TRANSCRIBERS = {
     "eng": _transcribe_eng,
-    "fil": _transcribe_fil,
+    "fil_r": _transcribe_fil_r,
+    "fil_na": _transcribe_fil_na,
 }
 
 

@@ -16,7 +16,10 @@ PHONETIC_ALGORITHMS: frozenset[str] = frozenset({"aline"})
 
 # Transcriptions each phonetic config is scored over, keyed by config file stem.
 # A phonetic config not listed here is scored over every TRANSCRIPTION_LANGS entry.
-PHONETIC_CONFIG_LANGS: dict[str, tuple[str, ...]] = {"aline_cangu": ("fil",)}
+PHONETIC_CONFIG_LANGS: dict[str, tuple[str, ...]] = {
+    "aline_kondrak": ("eng", "fil_r", "fil_na"),
+    "aline_cangu": ("fil_na",),
+}
 
 # Words skipped when finding a drug name's core word (see src/pipeline/core_name.py).
 CORE_NAME_STOPWORDS: frozenset[str] = frozenset(
@@ -71,7 +74,8 @@ CORE_ORTHOGRAPHIC_CONFIGS: tuple[str, ...] = (
     "prefix",
     "visual_weighted",
 )
-CORE_PHONETIC_CONFIG: str = "aline_cangu"
+# Each is scored over the same transcriptions as its full-name columns.
+CORE_PHONETIC_CONFIGS: tuple[str, ...] = ("aline_kondrak", "aline_cangu")
 CORE_COLUMN_PREFIX: str = "core_"
 
 TBB_BIN: Path = Path("bin/tbb-cli")

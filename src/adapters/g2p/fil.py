@@ -1,7 +1,9 @@
 """Filipino (Tagalog) grapheme-to-phoneme (G2P) transcription.
 
 This module uses a trained Phonetisaurus model to convert Filipino drug names
-into International Phonetic Alphabet (IPA) pronunciations.
+into International Phonetic Alphabet (IPA) pronunciations, under two conditions:
+    - raw: the name goes to the model as spelled.
+    - nativized: `tbb-cli` respells each word first, then the model reads the respelling.
 """
 
 import importlib.util
@@ -12,14 +14,16 @@ import shutil
 import subprocess
 import tempfile
 import unicodedata
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 import pandas as pd
 
 from config import (
-    COL_T_FIL_1,
-    COL_T_FIL_2,
+    COL_T_FIL_NA_1,
+    COL_T_FIL_NA_2,
+    COL_T_FIL_R_1,
+    COL_T_FIL_R_2,
     FIL_G2P_BATCH_SIZE,
     FIL_G2P_BIN,
     FIL_G2P_MODEL,
@@ -31,6 +35,8 @@ _TAG = "fil_g2p"
 
 _UNKNOWN_SYM = re.compile(r"Symbol: '(.+?)' not found in input symbols table")
 _DECODABLE = re.compile(r"[a-z]+")
+_WHITESPACE_SPLIT = re.compile(r"(\s+)")
+_HAS_DIGIT = re.compile(r"\d")
 
 _IPA_FIXUPS = {
     "d͡ʒ": "ʤ",
@@ -169,7 +175,8 @@ def _stress_from_end(token: str) -> int:
     """Find which vowel of a loanword carries stress, counting from the word's end.
 
     Args:
-        token: Alphabetic word token.
+        token: Alphabetic word as it appears in the drug name. Never a nativized
+            spelling, because tbb would then nativize it a second time.
 
     Returns:
         Position of the vowel capitalized by tbb (1 is the final vowel), or the
@@ -192,8 +199,8 @@ def _add_stress(ipa: str, token: str) -> str:
     stressing the next word.
 
     Args:
-        ipa: IPA transcription of the token.
-        token: Alphabetic word token the transcription came from.
+        ipa: IPA transcription of the token or of its nativized spelling.
+        token: Alphabetic word as it appears in the drug name.
 
     Returns:
         The transcription with a stress mark, unchanged if it has no vowel.
@@ -228,12 +235,59 @@ def _chunk(name: str) -> list[tuple[str, bool]]:
     return chunks
 
 
-def _transcribe_batch(names: list[str], stressed: bool = False) -> list[str]:
+def _nativized_chunks(name: str) -> list[tuple[str, str, bool]]:
+    """Split a drug name into chunks, respelling the alphabetic words with tbb.
+
+    Tokens containing a digit keep their spelling, so they read as in the raw
+    condition.
+
+    Args:
+        name: Lowercase drug name string.
+
+    Returns:
+        List of (text_segment, spelling, is_decodable) tuples.
+
+    """
+    chunks: list[tuple[str, str, bool]] = []
+    for token in _WHITESPACE_SPLIT.split(name):
+        respell = not _HAS_DIGIT.search(token)
+        for text, ok in _chunk(token):
+            spelling = adapt(text).nativized.lower() if ok and respell else text
+            chunks.append((text, spelling, ok))
+    return chunks
+
+
+def _read_spelling(spelling: str, decoded: dict[str, str]) -> str:
+    """Read one word's spelling as IPA.
+
+    tbb can respell one word as several (`mg` becomes `em dyi`), so the parts are
+    joined to keep one transcription, and one stress mark, per word in the name.
+
+    Args:
+        spelling: Spelling to read.
+        decoded: IPA of each decodable token.
+
+    Returns:
+        IPA transcription of the spelling.
+
+    """
+    return "".join(
+        decoded.get(text, "") if ok else "".join(text.split())
+        for text, ok in _chunk(spelling)
+    )
+
+
+def _transcribe_batch(
+    names: list[str],
+    stressed: bool = False,
+    nativized: bool = False,
+) -> list[str]:
     """Convert a batch of drug names into Filipino IPA pronunciations.
 
     Args:
         names: List of drug names.
         stressed: Whether to mark each word's stressed vowel.
+        nativized: Whether tbb respells each word before the model reads it.
 
     Returns:
         List of IPA pronunciation strings.
@@ -242,17 +296,31 @@ def _transcribe_batch(names: list[str], stressed: bool = False) -> list[str]:
     model = _resolve_model()
 
     normalized = [unicodedata.normalize("NFC", n).lower() for n in names]
-    chunked = [_chunk(n) for n in normalized]
+    chunked = [
+        _nativized_chunks(n)
+        if nativized
+        else [(text, text, ok) for text, ok in _chunk(n)]
+        for n in normalized
+    ]
 
-    tokens = sorted({text for cs in chunked for text, ok in cs if ok})
+    tokens = sorted(
+        {
+            text
+            for cs in chunked
+            for _, spelling, ok in cs
+            if ok
+            for text, decodable in _chunk(spelling)
+            if decodable
+        }
+    )
     decoded = _decode(tokens, model) if tokens else {}
 
     out = []
     for cs in chunked:
         parts = []
-        for text, ok in cs:
+        for text, spelling, ok in cs:
             if ok:
-                ipa = decoded.get(text, "")
+                ipa = _read_spelling(spelling, decoded)
                 parts.append(_add_stress(ipa, text) if stressed else ipa)
             else:
                 literal = "".join(text.split())
@@ -262,20 +330,25 @@ def _transcribe_batch(names: list[str], stressed: bool = False) -> list[str]:
     return out
 
 
-def transcribe_stressed(names: list[str]) -> list[str]:
+def transcribe_stressed(names: list[str], nativized: bool = False) -> list[str]:
     """Transcribe drug names into stress-marked Filipino IPA.
 
     Args:
         names: Drug names.
+        nativized: Whether tbb respells each word before the model reads it.
 
     Returns:
         Stress-marked transcriptions, one per name.
 
     """
-    return _transcribe_batch(names, stressed=True)
+    return _transcribe_batch(names, stressed=True, nativized=nativized)
 
 
-def stressed_transcriptions(names: list[str], plain: list[str]) -> list[str]:
+def stressed_transcriptions(
+    names: list[str],
+    plain: list[str],
+    nativized: bool = False,
+) -> list[str]:
     """Build the stress-marked Filipino IPA that ALINE scores.
 
     Stress is placed per word, and plain transcriptions have no word boundaries,
@@ -284,6 +357,7 @@ def stressed_transcriptions(names: list[str], plain: list[str]) -> list[str]:
     Args:
         names: Drug names.
         plain: Existing unmarked transcriptions of those names.
+        nativized: Whether `plain` holds the nativized condition.
 
     Returns:
         Stress-marked transcriptions, one per name.
@@ -292,7 +366,7 @@ def stressed_transcriptions(names: list[str], plain: list[str]) -> list[str]:
         ValueError: If a transcription no longer matches its existing plain form.
 
     """
-    stressed = transcribe_stressed(names)
+    stressed = transcribe_stressed(names, nativized=nativized)
     stale = sum(s.replace(_STRESS_MARK, "") != p for s, p in zip(stressed, plain))
     if stale:
         raise ValueError(
@@ -307,7 +381,7 @@ def transcribe_dataframe(
     batch_size: int = FIL_G2P_BATCH_SIZE,
     verbose: bool = True,
 ) -> pd.DataFrame:
-    """Add Filipino IPA pronunciation columns to a drug-pair DataFrame.
+    """Add raw Filipino IPA pronunciation columns to a drug-pair DataFrame.
 
     Args:
         df: DataFrame containing drug pair columns COL_X1 and COL_X2.
@@ -315,13 +389,39 @@ def transcribe_dataframe(
         verbose: Whether to print progress messages.
 
     Returns:
-        Copy of DataFrame with Filipino pronunciation columns added.
+        Copy of DataFrame with raw Filipino pronunciation columns added.
 
     """
     return _transcribe_dataframe(
         df,
         batch_fn=_transcribe_batch,
-        out_cols=(COL_T_FIL_1, COL_T_FIL_2),
+        out_cols=(COL_T_FIL_R_1, COL_T_FIL_R_2),
+        tag=_TAG,
+        batch_size=batch_size,
+        verbose=verbose,
+    )
+
+
+def transcribe_dataframe_nativized(
+    df: pd.DataFrame,
+    batch_size: int = FIL_G2P_BATCH_SIZE,
+    verbose: bool = True,
+) -> pd.DataFrame:
+    """Add nativized Filipino IPA pronunciation columns to a drug-pair DataFrame.
+
+    Args:
+        df: DataFrame containing drug pair columns COL_X1 and COL_X2.
+        batch_size: Number of unique drug names per Phonetisaurus batch.
+        verbose: Whether to print progress messages.
+
+    Returns:
+        Copy of DataFrame with nativized Filipino pronunciation columns added.
+
+    """
+    return _transcribe_dataframe(
+        df,
+        batch_fn=partial(_transcribe_batch, nativized=True),
+        out_cols=(COL_T_FIL_NA_1, COL_T_FIL_NA_2),
         tag=_TAG,
         batch_size=batch_size,
         verbose=verbose,

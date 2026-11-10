@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from config import COL_X1, COL_X2
+from config import COL_X1, COL_X2, TRANSCRIPTION_COLS
 from src.adapters.tbb import adapt as _adapt
 from src.adapters.tbb import nativize as _nativize
 
@@ -376,7 +376,7 @@ def run_engineering(
         ValueError: If required drug name columns are missing from the input CSV.
 
     """
-    df = pd.read_csv(input_csv)
+    df = pd.read_csv(input_csv, converters=dict.fromkeys(TRANSCRIPTION_COLS, str))
 
     missing = [c for c in (x1_col, x2_col) if c not in df.columns]
     if missing:

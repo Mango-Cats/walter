@@ -10,6 +10,7 @@ This module coordinates each major step of building LASA drug datasets:
     - featurize: Adds pronunciations and similarity scores to an existing pair CSV.
     - relabel: Applies reviewed label changes to a dataset's pairs.
     - lexicon: Scores LASA names against all held-out names, for a ranking test.
+    - prosody: Adds Filipino stress features to a finished dataset.
 """
 
 import json
@@ -42,7 +43,12 @@ from config import (
     U_CSV,
 )
 from src.adapters.g2p.transcribe import transcribe_all
-from src.adapters.phoc import run_core_features, run_phoc_multilingual, score_lexicon
+from src.adapters.phoc import (
+    run_core_features,
+    run_phoc_multilingual,
+    run_prosody_features,
+    score_lexicon,
+)
 from src.artifacts import in_file, require_file, seed_file
 from src.pipeline.core_name import is_variant_pair
 from src.pipeline.dataset import assemble_and_save, unselected_candidate_pairs
@@ -536,7 +542,25 @@ def featurize(
     if verbose:
         print(f"[stages] Core features -> {output_csv}")
 
-    return feats + engineered + core
+    prosody_features = run_prosody_features(output_csv, output_csv)
+    if verbose:
+        print(f"[stages] Prosodic features -> {output_csv}")
+
+    return feats + engineered + core + prosody_features
+
+
+def prosody(input_csv: Path, output_csv: Path) -> list[str]:
+    """Add Filipino stress features to a finished dataset, keeping its other columns.
+
+    Args:
+        input_csv: CSV with x_1 and x_2.
+        output_csv: Path to write the extended CSV.
+
+    Returns:
+        A list of the prosodic feature column names.
+
+    """
+    return run_prosody_features(Path(input_csv), Path(output_csv))
 
 
 def summarize(D: pd.DataFrame) -> str:

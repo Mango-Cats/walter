@@ -67,6 +67,19 @@ def _transcribe_batch(names: list[str]) -> list[str]:
     return [_normalize_ipa(r.strip()) for r in results]
 
 
+def transcribe_names(names: list[str]) -> list[str]:
+    """Convert drug names into the English IPA that ALINE scores.
+
+    Args:
+        names: List of drug names.
+
+    Returns:
+        List of IPA pronunciation strings, one per name.
+
+    """
+    return _transcribe_batch(names) if names else []
+
+
 def transcribe_dataframe(
     df: pd.DataFrame,
     batch_size: int = IPA_BATCH_SIZE,

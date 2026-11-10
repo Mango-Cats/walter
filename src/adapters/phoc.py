@@ -5,7 +5,7 @@ What this file does:
 2. Runs the fast `phoc` tool (located in `bin/phoc`) to compare each pair.
 3. Calculates similarity scores using multiple phonetic algorithms:
    - Compares English spoken pronunciations.
-   - Compares Filipino spoken pronunciations.
+   - Compares Filipino spoken pronunciations, raw and nativized.
    - Compares raw drug name spellings (edit distance, prefix/suffix match).
 4. Appends these similarity scores as new columns and saves the enriched dataset (D_pho.csv).
 """
@@ -32,18 +32,32 @@ from config import (
     COL_X2,
     CORE_COLUMN_PREFIX,
     CORE_ORTHOGRAPHIC_CONFIGS,
-    CORE_PHONETIC_CONFIG,
+    CORE_PHONETIC_CONFIGS,
     PHOC_BIN,
     PHOC_CONFIG_DIR,
     PHONETIC_ALGORITHMS,
     PHONETIC_CONFIG_LANGS,
     POSITIVE_LABEL,
+    RETIRED_COLUMNS,
     TRANSCRIPTION_LANGS,
 )
+from src.adapters.g2p.eng import transcribe_names as transcribe_english
 from src.adapters.g2p.fil import stressed_transcriptions, transcribe_stressed
 from src.pipeline.core_name import core_name
+from src.pipeline.prosody import (
+    FIL_POST_TONIC_ALINE,
+    FIL_RHYTHM_SIMILARITY,
+    FIL_STRESS_FROM_END_MATCH,
+    FIL_STRESSED_SYLLABLE_ALINE,
+    PROSODY_ALINE_CONFIG,
+    PROSODY_COLUMNS,
+    rhythm_similarity,
+    stress_of,
+    stress_position_match,
+)
 
-_STRESSED_LANG = "fil"
+# Filipino conditions, which ALINE scores with stress marks, and whether each is nativized.
+_STRESSED_LANGS: dict[str, bool] = {"fil_r": False, "fil_na": True}
 _SEPARATE_SUFFIXES = ("_substitutions", "_indels", "_indel_diff")
 
 
@@ -264,9 +278,9 @@ def run_phoc_multilingual(
         RuntimeError: If a supposedly language-independent algorithm produces varying scores.
 
     """
-    base = pd.read_csv(input_csv)
-
     lang_cols = [c for pair in langs.values() for c in pair]
+    base = pd.read_csv(input_csv, converters=dict.fromkeys(lang_cols, str))
+
     missing = [c for c in lang_cols if c not in base.columns]
     if missing:
         raise ValueError(
@@ -278,7 +292,10 @@ def run_phoc_multilingual(
 
     stale = [
         c
-        for c in _feature_names(phonetic, orthographic, langs, separate)
+        for c in (
+            *_feature_names(phonetic, orthographic, langs, separate),
+            *RETIRED_COLUMNS,
+        )
         if c in base.columns
     ]
     if stale:
@@ -293,10 +310,12 @@ def run_phoc_multilingual(
             staged = base.drop(columns=lang_cols)
             staged[COL_T1] = base[col_1].fillna("")
             staged[COL_T2] = base[col_2].fillna("")
-            if lang == _STRESSED_LANG:
+            if lang in _STRESSED_LANGS:
                 for name_col, t_col in ((COL_X1, COL_T1), (COL_X2, COL_T2)):
                     staged[t_col] = stressed_transcriptions(
-                        base[name_col].fillna("").tolist(), staged[t_col].tolist()
+                        base[name_col].fillna("").tolist(),
+                        staged[t_col].tolist(),
+                        nativized=_STRESSED_LANGS[lang],
                     )
 
             staged_csv = tmp / f"in_{lang}.csv"
@@ -346,6 +365,99 @@ def run_phoc_multilingual(
     return ordered
 
 
+def _scoring_transcriptions(lang: str, names: list[str]) -> dict[str, str]:
+    """Transcribe names the way ALINE scores them under one transcription condition.
+
+    Args:
+        lang: Language code from TRANSCRIPTION_LANGS.
+        names: Names to transcribe.
+
+    Returns:
+        Mapping of each name to its transcription.
+
+    """
+    if lang in _STRESSED_LANGS:
+        return dict(
+            zip(names, transcribe_stressed(names, nativized=_STRESSED_LANGS[lang]))
+        )
+    return dict(zip(names, transcribe_english(names), strict=True))
+
+
+def _score_pairs(
+    x_1: pd.Series,
+    x_2: pd.Series,
+    stems: list[str],
+    t_map: dict[str, str] | None,
+    config_dir: Path,
+    tmp: Path,
+) -> pd.DataFrame:
+    """Run phoc over name pairs with the given configurations.
+
+    Args:
+        x_1: First name of each pair.
+        x_2: Second name of each pair.
+        stems: Configuration file stems to score.
+        t_map: Mapping of names to transcriptions, for phonetic configurations.
+        config_dir: Directory containing algorithm configuration TOML files.
+        tmp: Scratch directory.
+
+    Returns:
+        One column of scores per output column, kept as text exactly as phoc wrote it.
+
+    """
+    conf = tmp / "conf"
+    shutil.rmtree(conf, ignore_errors=True)
+    conf.mkdir()
+    for stem in stems:
+        shutil.copy(config_dir / f"{stem}.toml", conf / f"{stem}.toml")
+    staged = pd.DataFrame(
+        {COL_X1: x_1.to_numpy(dtype=object), COL_X2: x_2.to_numpy(dtype=object)}
+    )
+    if t_map is not None:
+        staged[COL_T1] = staged[COL_X1].map(t_map)
+        staged[COL_T2] = staged[COL_X2].map(t_map)
+    staged.to_csv(tmp / "in.csv", index=False)
+    run_phoc(tmp / "in.csv", tmp / "out.csv", conf)
+    scored = pd.read_csv(tmp / "out.csv", dtype=str, keep_default_na=False)
+    return scored.drop(columns=list(staged.columns))
+
+
+def _core_scores(
+    core_1: pd.Series,
+    core_2: pd.Series,
+    config_dir: Path,
+    tmp: Path,
+) -> dict[str, np.ndarray]:
+    """Score core words with every core spelling and phonetic configuration.
+
+    Args:
+        core_1: First core word of each pair.
+        core_2: Second core word of each pair.
+        config_dir: Directory containing algorithm configuration TOML files.
+        tmp: Scratch directory.
+
+    Returns:
+        Mapping of each core feature column to its scores, as text.
+
+    """
+    scores: dict[str, np.ndarray] = {}
+    spelling = _score_pairs(
+        core_1, core_2, list(CORE_ORTHOGRAPHIC_CONFIGS), None, config_dir, tmp
+    )
+    for stem in CORE_ORTHOGRAPHIC_CONFIGS:
+        scores[f"{CORE_COLUMN_PREFIX}{stem}"] = spelling[stem].to_numpy()
+
+    unique = sorted(set(core_1) | set(core_2))
+    transcripts: dict[str, dict[str, str]] = {}
+    for stem, lang in _core_phonetic_configs():
+        if lang not in transcripts:
+            transcripts[lang] = _scoring_transcriptions(lang, unique)
+        scored = _score_pairs(core_1, core_2, [stem], transcripts[lang], config_dir, tmp)
+        column = _phonetic_column(stem, lang)
+        scores[f"{CORE_COLUMN_PREFIX}{column}"] = scored[stem].to_numpy()
+    return scores
+
+
 def score_lexicon(
     input_csv: Path,
     output_path: Path,
@@ -356,8 +468,9 @@ def score_lexicon(
 
     Each name in a LASA pair becomes a query, ranked against all other names in
     the CSV. Feature columns match `run_phoc_multilingual` and `run_core_features`.
-    Engineered features are not computed, so a model trained on them cannot be
-    scored over this pool.
+    Prosodic features are scored as in `run_prosody_features`. Other engineered
+    features are not computed, so a model trained on them cannot be scored over
+    this pool.
 
     Args:
         input_csv: CSV with x_1, x_2, label, and the transcription columns.
@@ -387,47 +500,44 @@ def score_lexicon(
     positives = base[base[COL_LABEL] == str(POSITIVE_LABEL)]
     queries = sorted(set(positives[COL_X1]) | set(positives[COL_X2]))
 
-    stressed = dict(zip(names, transcribe_stressed(names)))
+    for lang, nativized in _STRESSED_LANGS.items():
+        if lang in langs:
+            transcripts[lang] = dict(
+                zip(
+                    names,
+                    stressed_transcriptions(
+                        names,
+                        [transcripts[lang][n] for n in names],
+                        nativized=nativized,
+                    ),
+                )
+            )
     x_1 = pd.Series([q for q in queries for n in names if n != q], dtype=object)
     x_2 = pd.Series([n for q in queries for n in names if n != q], dtype=object)
 
     phonetic, orthographic, _separate = _classify_configs(config_dir)
     features: dict[str, np.ndarray] = {}
 
-    def score(stems: list[str], t_map: dict[str, str] | None, tmp: Path) -> pd.DataFrame:
-        conf = tmp / "conf"
-        shutil.rmtree(conf, ignore_errors=True)
-        conf.mkdir()
-        for stem in stems:
-            shutil.copy(config_dir / f"{stem}.toml", conf / f"{stem}.toml")
-        staged = pd.DataFrame({COL_X1: x_1, COL_X2: x_2})
-        if t_map is not None:
-            staged[COL_T1] = x_1.map(t_map)
-            staged[COL_T2] = x_2.map(t_map)
-        staged.to_csv(tmp / "in.csv", index=False)
-        run_phoc(tmp / "in.csv", tmp / "out.csv", conf)
-        scored = pd.read_csv(tmp / "out.csv")
-        return scored.drop(columns=list(staged.columns))
-
     with tempfile.TemporaryDirectory(prefix="phoc_lexicon_") as tmpdir:
         tmp = Path(tmpdir)
-        for col, values in score(orthographic, None, tmp).items():
-            features[col] = values.to_numpy(np.float32)
+        scored = _score_pairs(x_1, x_2, orthographic, None, config_dir, tmp)
+        for col, values in scored.items():
+            features[col] = pd.to_numeric(values).to_numpy(np.float32)
         for lang in langs:
             stems = [s for s in phonetic if lang in _config_langs(s, langs)]
-            t_map = stressed if lang == _STRESSED_LANG else transcripts[lang]
-            for col, values in score(stems, t_map, tmp).items():
-                features[_phonetic_column(col, lang)] = values.to_numpy(np.float32)
+            scored = _score_pairs(x_1, x_2, stems, transcripts[lang], config_dir, tmp)
+            for col, values in scored.items():
+                features[_phonetic_column(col, lang)] = pd.to_numeric(values).to_numpy(
+                    np.float32
+                )
 
         core = {name: core_name(name) for name in names}
-        core_stressed = dict(
-            zip(sorted(set(core.values())), transcribe_stressed(sorted(set(core.values()))))
-        )
-        x_1, x_2 = x_1.map(core), x_2.map(core)
-        core_stems = [*CORE_ORTHOGRAPHIC_CONFIGS, CORE_PHONETIC_CONFIG]
-        scored = score(core_stems, core_stressed, tmp)
-        for column, stem in zip(core_feature_names(), core_stems):
-            features[column] = scored[stem].to_numpy(np.float32)
+        core_scores = _core_scores(x_1.map(core), x_2.map(core), config_dir, tmp)
+        for col, values in core_scores.items():
+            features[col] = pd.to_numeric(pd.Series(values)).to_numpy(np.float32)
+
+        for col, values in _prosody_scores(x_1, x_2, config_dir, tmp).items():
+            features[col] = values.astype(np.float32)
 
     pool = pd.DataFrame(
         {
@@ -441,6 +551,100 @@ def score_lexicon(
     return list(features)
 
 
+def _prosody_scores(
+    x_1: pd.Series, x_2: pd.Series, config_dir: Path, tmp: Path
+) -> dict[str, np.ndarray]:
+    """Compare the Filipino stress of each pair's core words.
+
+    Args:
+        x_1: First name of each pair.
+        x_2: Second name of each pair.
+        config_dir: Directory containing algorithm configuration TOML files.
+        tmp: Scratch directory.
+
+    Returns:
+        One array of scores per column in PROSODY_COLUMNS.
+
+    """
+    names = sorted(set(x_1) | set(x_2))
+    core = {name: core_name(name) for name in names}
+    cores = sorted(set(core.values()))
+    stress = dict(zip(cores, map(stress_of, transcribe_stressed(cores, nativized=True))))
+    by_name = {name: stress[core[name]] for name in names}
+    left = [by_name[name] for name in x_1]
+    right = [by_name[name] for name in x_2]
+
+    scores = {
+        FIL_STRESS_FROM_END_MATCH: np.array(
+            [stress_position_match(a, b) for a, b in zip(left, right)], dtype=np.float64
+        ),
+        FIL_RHYTHM_SIMILARITY: np.array(
+            [rhythm_similarity(a, b) for a, b in zip(left, right)], dtype=np.float64
+        ),
+    }
+    for column, part in (
+        (FIL_STRESSED_SYLLABLE_ALINE, "syllable"),
+        (FIL_POST_TONIC_ALINE, "post_tonic"),
+    ):
+        t_map = {name: getattr(by_name[name], part) for name in names}
+        scored = _score_pairs(x_1, x_2, [PROSODY_ALINE_CONFIG], t_map, config_dir, tmp)
+        scores[column] = pd.to_numeric(scored.iloc[:, 0]).to_numpy(np.float64)
+    return scores
+
+
+def run_prosody_features(
+    input_csv: Path,
+    output_csv: Path,
+    config_dir: Path = PHOC_CONFIG_DIR,
+) -> list[str]:
+    """Score each pair's Filipino stress and append the scores to the dataset.
+
+    Existing columns are written back unchanged, so this can extend a finished
+    dataset without recomputing or reformatting its features.
+
+    Args:
+        input_csv: Path to input CSV containing x_1 and x_2.
+        output_csv: Path to write the CSV with added prosodic feature columns.
+        config_dir: Directory containing algorithm configuration TOML files.
+
+    Returns:
+        List of feature column names appended to the dataset.
+
+    Raises:
+        ValueError: If x_1 or x_2 is missing from the input CSV.
+
+    """
+    base = pd.read_csv(input_csv, dtype=str, keep_default_na=False)
+
+    missing = [c for c in (COL_X1, COL_X2) if c not in base.columns]
+    if missing:
+        raise ValueError(f"{input_csv} is missing required columns: {missing}")
+
+    base = base.drop(columns=[c for c in PROSODY_COLUMNS if c in base.columns])
+    with tempfile.TemporaryDirectory(prefix="phoc_prosody_") as tmpdir:
+        scores = _prosody_scores(base[COL_X1], base[COL_X2], config_dir, Path(tmpdir))
+    for column in PROSODY_COLUMNS:
+        base[column] = scores[column]
+
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    base.to_csv(output_csv, index=False)
+    return list(PROSODY_COLUMNS)
+
+
+def _core_phonetic_configs() -> list[tuple[str, str]]:
+    """List the phonetic configuration and transcription of each core column.
+
+    Returns:
+        (config stem, language code) pairs, in output order.
+
+    """
+    return [
+        (stem, lang)
+        for stem in CORE_PHONETIC_CONFIGS
+        for lang in _config_langs(stem, TRANSCRIPTION_LANGS)
+    ]
+
+
 def core_feature_names() -> list[str]:
     """List the feature columns added by run_core_features.
 
@@ -448,9 +652,10 @@ def core_feature_names() -> list[str]:
         Column names in output order.
 
     """
-    stems = list(CORE_ORTHOGRAPHIC_CONFIGS)
-    phonetic = _phonetic_column(CORE_PHONETIC_CONFIG, _STRESSED_LANG)
-    return [f"{CORE_COLUMN_PREFIX}{col}" for col in [*stems, phonetic]]
+    phonetic = [_phonetic_column(stem, lang) for stem, lang in _core_phonetic_configs()]
+    return [
+        f"{CORE_COLUMN_PREFIX}{col}" for col in [*CORE_ORTHOGRAPHIC_CONFIGS, *phonetic]
+    ]
 
 
 def run_core_features(
@@ -482,37 +687,16 @@ def run_core_features(
         raise ValueError(f"{input_csv} is missing required columns: {missing}")
 
     names = core_feature_names()
-    base = base.drop(columns=[c for c in names if c in base.columns])
+    base = base.drop(columns=[c for c in (*names, *RETIRED_COLUMNS) if c in base.columns])
 
     core_1 = base[COL_X1].map(core_name)
     core_2 = base[COL_X2].map(core_name)
-    unique = sorted(set(core_1) | set(core_2))
-    stressed = dict(zip(unique, transcribe_stressed(unique)))
-
-    staged = pd.DataFrame(
-        {
-            COL_X1: core_1,
-            COL_X2: core_2,
-            COL_T1: core_1.map(stressed),
-            COL_T2: core_2.map(stressed),
-        }
-    )
 
     with tempfile.TemporaryDirectory(prefix="phoc_core_") as tmpdir:
-        tmp = Path(tmpdir)
-        conf = tmp / "conf"
-        conf.mkdir()
-        stems = [*CORE_ORTHOGRAPHIC_CONFIGS, CORE_PHONETIC_CONFIG]
-        for stem in stems:
-            shutil.copy(config_dir / f"{stem}.toml", conf / f"{stem}.toml")
-        staged_csv = tmp / "in.csv"
-        scored_csv = tmp / "out.csv"
-        staged.to_csv(staged_csv, index=False)
-        run_phoc(staged_csv, scored_csv, conf)
-        scored = pd.read_csv(scored_csv, dtype=str, keep_default_na=False)
+        scores = _core_scores(core_1, core_2, config_dir, Path(tmpdir))
 
-    for name, stem in zip(names, stems):
-        base[name] = scored[stem].to_numpy()
+    for name in names:
+        base[name] = scores[name]
 
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     base.to_csv(output_csv, index=False)
