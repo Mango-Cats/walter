@@ -28,8 +28,8 @@ R: dict[DataSource, Path] = {
 }
 
 R_CLEAN: dict[DataSource, Path] = {
-    DataSource.PH: DATA_DIR / "R_ph_clean.csv",
-    DataSource.US: DATA_DIR / "R_us_clean.csv",
+    DataSource.PH: DATA_DIR / "R_ph.csv",
+    DataSource.US: DATA_DIR / "R_us.csv",
 }
 
 USE_PRECLEANED_REGISTRY: bool = True
