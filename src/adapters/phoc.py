@@ -56,7 +56,6 @@ from src.pipeline.prosody import (
     stress_position_match,
 )
 
-# Filipino conditions, which ALINE scores with stress marks, and whether each is nativized.
 _STRESSED_LANGS: dict[str, bool] = {"fil_r": False, "fil_na": True}
 _SEPARATE_SUFFIXES = ("_substitutions", "_indels", "_indel_diff")
 

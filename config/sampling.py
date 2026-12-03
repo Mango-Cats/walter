@@ -17,12 +17,8 @@ CANDIDATE_MIN_POOL: int = 50
 
 SIMILARITY_THRESHOLD: int = 65
 
-# With an exact noise target, how many times that target to request before
-# removing labelled pairs and sampling down.
 NOISE_OVERSAMPLE: int = 2
 
-# With an exact noise target, the fraction drawn as unfiltered random registry pairs,
-# and whether to leave out pairs differing only in strength, salt, form, or qualifier.
 NOISE_RANDOM_SHARE: float = 0.1
 NOISE_SKIP_VARIANTS: bool = True
 

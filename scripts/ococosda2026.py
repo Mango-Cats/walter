@@ -67,14 +67,9 @@ from src.adapters.phoc import run_phoc
 from src.pipeline.noise import make_noise
 from walter import Spinner
 
-# Similarity band a candidate negative must fall in to count as "hard".
-# See the module docstring for why both ends matter.
 MIN_HARDNESS: float = 0.4
 MAX_HARDNESS: float = 0.8
 
-# How large a candidate pool to mine before hardness-filtering, as a
-# multiple of len(P). The band keeps only a fraction of what's mined, so
-# this needs enough headroom to still yield len(P) survivors.
 OVERSAMPLE: int = 5
 
 

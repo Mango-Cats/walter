@@ -28,13 +28,16 @@ def sanitize_filename_class(cls_val: Any) -> str:
     """Format and sanitize class values for use in output filenames (D_<class>.csv)."""
     if pd.isna(cls_val):
         return "nan"
-    # If float represents an integer (e.g. 1.0 -> '1')
     if isinstance(cls_val, float) and cls_val.is_integer():
         cls_val = int(cls_val)
     cls_str = str(cls_val).strip()
-    # Replace slashes, spaces, and filesystem-reserved characters with underscores
     sanitized = re.sub(r'[^\w\-.]', '_', cls_str)
     return sanitized or "unknown"
+
+
+def is_output_name(path: Path) -> bool:
+    """Check whether a file is named like an output of this script."""
+    return path.name == "D.csv" or (path.name.startswith("D_") and path.suffix == ".csv")
 
 
 def find_class_column(df: pd.DataFrame, requested_col: str | None) -> str:
@@ -89,16 +92,17 @@ def combine_csv_files(
     out_path = Path(output_dir).resolve() if output_dir else input_path
     out_path.mkdir(parents=True, exist_ok=True)
 
-    # Discover CSV files in input_dir
-    matched_files = sorted(input_path.glob(pattern))
+    csv_files = [f for f in sorted(input_path.glob(pattern)) if f.is_file()]
     if not include_d:
-        # Exclude existing output files to prevent compounding on repeated runs
-        csv_files = [
-            f for f in matched_files
-            if f.is_file() and not (f.name == "D.csv" or (f.name.startswith("D_") and f.suffix == ".csv"))
-        ]
-    else:
-        csv_files = [f for f in matched_files if f.is_file()]
+        skipped = [f for f in csv_files if is_output_name(f)]
+        csv_files = [f for f in csv_files if not is_output_name(f)]
+        if skipped:
+            print(
+                f"Skipping {len(skipped)} file(s) named like this script's outputs "
+                f"(use --include-d to combine them): "
+                f"{', '.join(f.name for f in skipped)}",
+                file=sys.stderr,
+            )
 
     if not csv_files:
         raise FileNotFoundError(
@@ -129,24 +133,20 @@ def combine_csv_files(
         if dropped > 0:
             print(f"Deduplication removed {dropped:,} duplicate row(s); {len(combined):,} remaining.")
 
-    # Scramble / Shuffle
     if shuffle:
         combined = combined.sample(frac=1, random_state=seed).reset_index(drop=True)
         print(f"Scrambled rows using random seed: {seed}")
 
-    # Determine class column
     target_class_col = find_class_column(combined, class_col)
     print(f"Using class column: '{target_class_col}'")
 
     output_files: dict[str, Path] = {}
 
-    # 1. Save all entries scrambled -> D.csv
     d_path = out_path / "D.csv"
     combined.to_csv(d_path, index=False)
     output_files["D"] = d_path
     print(f"\nSaved all scrambled entries ({len(combined):,} rows) → {d_path}")
 
-    # 2. Save each class -> D_<class>.csv
     grouped = combined.groupby(target_class_col, dropna=False)
     print(f"\nPartitioning into {len(grouped)} class file(s):")
 

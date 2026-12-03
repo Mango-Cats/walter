@@ -27,13 +27,9 @@ TRANSCRIPTION_LANGS: dict[str, tuple[str, str]] = {
     "fil_r": (COL_T_FIL_R_1, COL_T_FIL_R_2),
     "fil_na": (COL_T_FIL_NA_1, COL_T_FIL_NA_2),
 }
-# Read these as text with `converters`: a transcription can be the string "nan", which
-# pandas would otherwise read as missing ("none" nativizes to it).
 TRANSCRIPTION_COLS: tuple[str, ...] = tuple(
     col for pair in TRANSCRIPTION_LANGS.values() for col in pair
 )
-# Columns from before the raw and nativized Filipino split. Dropped when found in an
-# input, so a dataset never holds a Filipino column of unclear condition.
 RETIRED_COLUMNS: tuple[str, ...] = (
     "t_fil_1",
     "t_fil_2",

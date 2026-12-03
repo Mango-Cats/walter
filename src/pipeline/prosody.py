@@ -105,7 +105,6 @@ def stress_of(ipa: str) -> Stress:
     from_end = count - marked[-1] if marked else min(_DEFAULT_STRESS_FROM_END, count)
     k = max(count - from_end, 0)
     start_at = nuclei[k][0]
-    # A consonant cluster between two vowels gives its last consonant to the next syllable.
     start = 0 if k == 0 else max(nuclei[k - 1][1], start_at - 1)
     end = len(text) if k == count - 1 else max(nuclei[k][1], nuclei[k + 1][0] - 1)
     pattern = "".join("1" if i == k else "0" for i in range(count))
